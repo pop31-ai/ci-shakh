@@ -28,7 +28,7 @@
   <button id="bCounter">↩ Контратака (нужен темп)</button>
   <button id="bPoke">◎ Точечный укол (−1 темп, −1 эн)</button>
   <button id="bRestart">↻ Заново</button>
-  <div class="en">Каждый удар — партия двух ИИ на объёме точек 4·4·4. Конечности — цепи суставов: плечо→локоть→кисть, бедро→колено→стопа. ИИ-Ян тянет руку по траектории, ИИ-Инь держит углы суставов в безопасных пределах — движение всегда в норме. Блоки ставит тоже Инь, ИИ-Ян ведёт выпад. Небезопасный расчёт → безтравматичный отход.</div>
+  <div class="en">Каждый удар — партия двух ИИ на объёме точек 4·4·4. Конечности — цепи суставов: плечо→локоть→кисть, бедро→колено→стопа. ИИ-Ян тянет руку по траектории, ИИ-Инь держит углы суставов в безопасных пределах — движение всегда в норме. Гравитация — разблюдовка ходов: конь может и не выпрыгнуть в этот момент, если подъём крут. На предпоследней клетке фигура превращается в старшую (элементаль) и получает право финального выпада. Небезопасный расчёт → безтравматичный отход.</div>
   <div id="log"></div>
 </div>
 <script>
@@ -39,8 +39,8 @@ const B={a:document.getElementById('bArm'),l:document.getElementById('bLeg'),k:d
   r:document.getElementById('bRetreat'),c:document.getElementById('bCounter'),p:document.getElementById('bPoke')};
 
 let S={
-  you:{hp:100,energy:2,tempo:0,str:2,def:0.5,x:250,facing:1,px:250,tx:250,strike:0,sdir:1,flash:0,lock:0,lockPt:null,hurt:'',hurtT:0,lo:{dx:0,dy:0},traj:null,ti:0,retr:false,hold:0,ghost:null},
-  foe:{hp:100,energy:2,tempo:0,str:2,def:0.5,x:570,facing:-1,px:570,tx:570,strike:0,sdir:1,flash:0,lock:0,lockPt:null,hurt:'',hurtT:0,lo:{dx:0,dy:0},traj:null,ti:0,retr:false,hold:0,ghost:null}
+  you:{hp:100,energy:2,tempo:0,str:2,def:0.5,x:250,facing:1,px:250,tx:250,strike:0,sdir:1,flash:0,lock:0,lockPt:null,hurt:'',hurtT:0,yb:0,vy:0,grav:1,lo:{dx:0,dy:0},traj:null,ti:0,retr:false,hold:0,ghost:null},
+  foe:{hp:100,energy:2,tempo:0,str:2,def:0.5,x:570,facing:-1,px:570,tx:570,strike:0,sdir:1,flash:0,lock:0,lockPt:null,hurt:'',hurtT:0,yb:0,vy:0,grav:1,lo:{dx:0,dy:0},traj:null,ti:0,retr:false,hold:0,ghost:null}
 };
 let turn='you',busy=false,gameOver=false;
 let lastGame=null;
@@ -57,21 +57,34 @@ function genMoves(piece,cell){
   return out;
 }
 
-function autoMatch(str,defProb,lead){
+function autoMatch(str,defProb,lead,grav){
   const pieces={arm:[0,1+Math.floor(Math.random()*2),1+Math.floor(Math.random()*2)],
     leg:[0,2,2],torso:[0,1,2]};
   const target=[3,1+Math.floor(Math.random()*2),1+Math.floor(Math.random()*2)];
   const path=[{x:pieces[lead][0],y:pieces[lead][1],z:pieces[lead][2]}],blocks=[],seq=[lead];
-  let yang=str,parries=0,guard=0;
+  let yang=str,parries=0,guard=0,skipped=0,promoted=false;
   const dist=c=>Math.abs(c[0]-target[0])+Math.abs(c[1]-target[1])+Math.abs(c[2]-target[2]);
   while(pieces[lead][0]<3&&guard++<10){
     const other=lead==='arm'?'leg':(lead==='leg'?'torso':'arm');
     const mo=genMoves(other,pieces[other]);
     if(mo.length){pieces[other]=mo[Math.floor(Math.random()*mo.length)];seq.push(other);}
     const gms=genMoves(lead,pieces[lead]);
-    if(!gms.length)break;
-    let best=gms[0],bd=1e9;
-    for(const m of gms){const d=dist(m);if(d<bd){bd=d;best=m;}}
+    let mv=[];
+    for(const m of gms){
+      const dy=m[1]-pieces[lead][1];
+      const lunge=pieces[lead][0]>=2&&m[0]===3;   // превращение: финальный выпад раньше конца доски
+      if(lunge||dy<=0||dy<=grav){mv.push(m);continue;} // гравитация: крутой подъём невозможен, кроме старшей позы
+      skipped++;
+    }
+    if(!mv.length){
+      if(pieces[lead][0]>=2&&!promoted){
+        promoted=true;yang+=1;                     // элемиталь: фигура стала старше до конца поля
+        const lms=gms.filter(m=>m[0]===3);
+        if(lms.length)mv=lms;else break;
+      }else break;                                 // конь «не выпрыгнул» в этот момент
+    }else if(pieces[lead][0]>=2&&!promoted){promoted=true;yang+=1;}
+    let best=mv[0],bd=1e9;
+    for(const m of mv){const d=dist(m);if(d<bd){bd=d;best=m;}}
     pieces[lead]=best;
     path.push({x:best[0],y:best[1],z:best[2]});
     seq.push(lead);
@@ -79,11 +92,11 @@ function autoMatch(str,defProb,lead){
       const bv=1+Math.floor(Math.random()*3);
       blocks.push({x:best[0],y:best[1],z:best[2],v:bv});
       if(yang>=bv){yang=Math.max(1,yang-bv);}
-      else{parries++;if(parries>=2)return{res:'counter',path,blocks,seq};}
+      else{parries++;if(parries>=2)return{res:'counter',path,blocks,seq,skipped,promoted};}
     }
   }
-  if(pieces[lead][0]<3)return{res:'parry',path,blocks,seq};
-  return{res:parries===0?'hit':'parry',path,blocks,seq};
+  if(pieces[lead][0]<3)return{res:'parry',path,blocks,seq,skipped,promoted};
+  return{res:parries===0?'hit':'parry',path,blocks,seq,skipped,promoted};
 }
 const comboStr=g=>g.seq.slice(0,8).map(s=>PIECES[s].label).join('→');
 
@@ -93,7 +106,7 @@ function buildAnim(who,g){
   p.traj=p.ghost.slice();p.ti=0;p.retr=false;p.hold=0;p.lo={dx:0,dy:0};
 }
 
-function eff(p){return{str:Math.max(1,p.str-(p.lock>0?1:0)),def:Math.max(0.1,p.def-(p.lock>0?0.15:0))};}
+function eff(p){return{str:Math.max(1,p.str-(p.lock>0?1:0)),def:Math.max(0.1,p.def-(p.lock>0?0.15:0)),grav:p.hurt?0:(p.grav||1)};}
 
 let AC=null;
 function snd(type){
@@ -133,7 +146,7 @@ function resolve(g,who){
   if(g.res==='hit'){
     const d=10+a.str*4;
     b.hp=Math.max(0,b.hp-d);
-    b.flash=1;shake=1;spike={who:who,life:320};
+    b.flash=1;shake=1;spike={who:who,life:320};b.vy=-0.06;
     if(Math.random()<0.45){b.hurt=['arm','leg'][Math.floor(Math.random()*2)];b.hurtT=2;}
     fx.push({x:b.x+(b.facing>0?12:-12),y:66,life:1,text:'-'+d,color:'#f85149'});
     snd('hit');
@@ -149,14 +162,15 @@ function resolve(g,who){
     snd('counter');
     msg='Партия '+cs+': '+bn+' довёл контратаку до мата — '+an+' сделал безтравматичный отход. Темп у '+bn.toLowerCase()+'.';
   }
-  addLog(msg);
+  addLog(msg+(g.promoted?' [превращение в старшую фигуру!]':'')+(g.skipped>0?' [гравитация срезала '+g.skipped+(g.skipped>1?' хода':' ход')+']':''));
   updateUI();checkEnd();
 }
 
 function runAttack(who,lead,bonus){
   const me=S[who],foe=S[who==='you'?'foe':'you'];
-  const g=autoMatch(eff(me).str+bonus,eff(foe).def,lead);
+  const g=autoMatch(eff(me).str+bonus,eff(foe).def,lead,eff(me).grav);
   buildAnim(who,g);
+  me.vy=-0.14;
   me.tx=me.x+(g.res==='counter'?(who==='you'?-26:24):(who==='you'?34:-32));
   me.sdir=g.res==='counter'?-1:1;me.strike=1;snd('attack');
   setTimeout(()=>{me.tx=me.x;resolve(g,who);afterTurn();},850);
@@ -175,6 +189,7 @@ function act(kind){
   if(kind==='retreat'){
     me.hp=Math.min(100,me.hp+6);me.energy=Math.min(4,me.energy+2);
     const cl=me.lock,hu=me.hurt;me.lock=0;me.lockPt=null;me.hurt='';me.hurtT=0;
+    me.vy=-0.11;me.grav=2;
     me.tx=me.x-26;me.sdir=-1;me.strike=1;snd('retreat');
     setTimeout(()=>{me.tx=me.x;addLog('Отход — восстановление (+6 HP, +2 энергия).'+(cl?' Точка освобождена.':'')+(hu?' Сустав вылечен.':' Всегда безопасен.'));afterTurn();},650);
     return;
@@ -209,6 +224,7 @@ function enemyTurn(){
     if(kind==='retreat'){
       me.hp=Math.min(100,me.hp+6);me.energy=Math.min(4,me.energy+2);
       const cl=me.lock,hu=me.hurt;me.lock=0;me.lockPt=null;me.hurt='';me.hurtT=0;
+      me.vy=-0.11;me.grav=2;
       me.tx=me.x+24;me.sdir=-1;me.strike=1;snd('retreat');
       setTimeout(()=>{me.tx=me.x;addLog('Враг отходит (+6 HP, +2 энергия).'+(cl?' Точка освобождена.':'')+(hu?' Сустав вылечен.':''));afterTurn();},650);
       return;
@@ -238,6 +254,7 @@ function afterTurn(){
   busy=false;
   if(gameOver)return;
   turn=turn==='you'?'foe':'you';
+  const a=S[turn];if(a.grav>1)a.grav--;
   setButtons(turn==='you');
   updateUI();
   if(turn==='foe')enemyTurn();
@@ -255,7 +272,7 @@ function setButtons(on){
 function updateUI(){
   hpYou.textContent='HP '+S.you.hp;
   hpFoe.textContent='HP '+S.foe.hp;
-  tempoEl.textContent='Темп: Вы '+S.you.tempo+' / Враг '+S.foe.tempo+'   Энергия: Вы '+S.you.energy+(S.you.lock?'   ⚠ Меридиан блокирован':'');
+  tempoEl.textContent='Темп: Вы '+S.you.tempo+' / Враг '+S.foe.tempo+'   Энергия: Вы '+S.you.energy+'   Гравитация: Вы '+S.you.grav+' / Враг '+S.foe.grav+(S.you.lock?'   ⚠ Меридиан блокирован':'');
 }
 
 function anim(dt){
@@ -265,6 +282,10 @@ function anim(dt){
     if(Math.abs(p.px-p.tx)<0.4)p.px=p.tx;
     if(p.strike>0)p.strike=Math.max(0,p.strike-dt*0.0009);
     if(p.flash>0)p.flash*=0.9;
+    if(p.yb!==0||p.vy!==0){
+      p.yb+=p.vy*dt;p.vy+=0.0011*dt;
+      if(p.yb>=0){p.yb=0;if(p.vy>0.02)p.vy=-p.vy*0.25;else p.vy=0;}
+    }
     if(p.traj){
       const L=p.traj.length,last=L-1;
       p.ti+=(p.retr?-1:1)*dt*0.002;
@@ -320,9 +341,13 @@ function drawLimb(pts,color,w){
 }
 
 function drawBody(who){
-  const p=S[who],dir=p.facing,x=p.px,thrust=p.strike,lo=p.lo;
+  const p=S[who],dir=p.facing,x=p.px,thrust=p.strike,lo=p.lo,gy=p.yb||0;
+  ctx.globalAlpha=Math.max(0.12,1+gy/40);
   ctx.fillStyle='rgba(0,0,0,.35)';
-  ctx.beginPath();ctx.ellipse(x,292,40,7,0,0,7);ctx.fill();
+  ctx.beginPath();ctx.ellipse(x,292,40+gy*2,7+gy*0.4,0,0,7);ctx.fill();
+  ctx.globalAlpha=1;
+  ctx.save();
+  ctx.translate(0,gy);
   ctx.fillStyle=p.flash>0.4?'#f85149':'#d29922';
   ctx.beginPath();ctx.arc(x,70,18,0,7);ctx.fill();
   ctx.fillStyle=p.flash>0.4?'#b01e28':'#1f6feb';
@@ -373,6 +398,7 @@ function drawBody(who){
   }
   ctx.fillStyle='#8b949e';ctx.font='11px Consolas';
   ctx.fillText(who==='you'?'Вы':'Враг',x-10,312);
+  ctx.restore();
 }
 
 function drawVolume(who){
