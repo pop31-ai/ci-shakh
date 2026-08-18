@@ -39,8 +39,8 @@ const B={a:document.getElementById('bArm'),l:document.getElementById('bLeg'),k:d
   r:document.getElementById('bRetreat'),c:document.getElementById('bCounter'),p:document.getElementById('bPoke')};
 
 let S={
-  you:{hp:100,energy:2,tempo:0,str:2,def:0.5,x:250,facing:1,px:250,tx:250,strike:0,sdir:1,flash:0,lock:0,lockPt:null,lo:{dx:0,dy:0},traj:null,ti:0,retr:false,hold:0,ghost:null},
-  foe:{hp:100,energy:2,tempo:0,str:2,def:0.5,x:570,facing:-1,px:570,tx:570,strike:0,sdir:1,flash:0,lock:0,lockPt:null,lo:{dx:0,dy:0},traj:null,ti:0,retr:false,hold:0,ghost:null}
+  you:{hp:100,energy:2,tempo:0,str:2,def:0.5,x:250,facing:1,px:250,tx:250,strike:0,sdir:1,flash:0,lock:0,lockPt:null,hurt:'',hurtT:0,lo:{dx:0,dy:0},traj:null,ti:0,retr:false,hold:0,ghost:null},
+  foe:{hp:100,energy:2,tempo:0,str:2,def:0.5,x:570,facing:-1,px:570,tx:570,strike:0,sdir:1,flash:0,lock:0,lockPt:null,hurt:'',hurtT:0,lo:{dx:0,dy:0},traj:null,ti:0,retr:false,hold:0,ghost:null}
 };
 let turn='you',busy=false,gameOver=false;
 let lastGame=null;
@@ -134,9 +134,10 @@ function resolve(g,who){
     const d=10+a.str*4;
     b.hp=Math.max(0,b.hp-d);
     b.flash=1;shake=1;spike={who:who,life:320};
+    if(Math.random()<0.45){b.hurt=['arm','leg'][Math.floor(Math.random()*2)];b.hurtT=2;}
     fx.push({x:b.x+(b.facing>0?12:-12),y:66,life:1,text:'-'+d,color:'#f85149'});
     snd('hit');
-    msg=an+' отработал партию '+cs+' — попадание '+d+' ('+bn+' -'+d+' HP).';
+    msg=an+' отработал партию '+cs+' — попадание '+d+' ('+bn+' -'+d+' HP).'+(b.hurt?' Сустав-'+b.hurt+' выбит на 2 хода.':'');
   }else if(g.res==='parry'){
     a.tempo=Math.min(2,a.tempo+1);
     fx.push({x:a.x+(a.facing>0?40:-40),y:66,life:1,text:'парирование',color:'#f0c674'});
@@ -164,16 +165,18 @@ function runAttack(who,lead,bonus){
 function act(kind){
   if(turn!=='you'||busy||gameOver)return;
   const me=S.you,foe=S.foe;
+  if(me.hurtT>0&&--me.hurtT===0)me.hurt='';
   if(kind==='poke'&&(me.tempo<=0||me.energy<=0)){addLog('Укол требует 1 темп и 1 энергию.');return;}
   if(kind==='counter'&&me.tempo<=0){addLog('Нет темпа — сначала парируйте чужой удар.');return;}
   if(kind==='retreat'){/* ok */}
+  else if(me.hurt&&(kind===me.hurt||kind==='combo')){addLog('Сустав-'+me.hurt+' выбит (отход снимает).');return;}
   else if(me.energy<=0){addLog('Недостаточно энергии — сделайте отход.');return;}
   busy=true;setButtons(false);
   if(kind==='retreat'){
     me.hp=Math.min(100,me.hp+6);me.energy=Math.min(4,me.energy+2);
-    const cl=me.lock;me.lock=0;me.lockPt=null;
+    const cl=me.lock,hu=me.hurt;me.lock=0;me.lockPt=null;me.hurt='';me.hurtT=0;
     me.tx=me.x-26;me.sdir=-1;me.strike=1;snd('retreat');
-    setTimeout(()=>{me.tx=me.x;addLog('Отход — восстановление (+6 HP, +2 энергия).'+(cl?' Точка освобождена.':' Всегда безопасен.'));afterTurn();},650);
+    setTimeout(()=>{me.tx=me.x;addLog('Отход — восстановление (+6 HP, +2 энергия).'+(cl?' Точка освобождена.':'')+(hu?' Сустав вылечен.':' Всегда безопасен.'));afterTurn();},650);
     return;
   }
   if(kind==='poke'){
@@ -194,7 +197,8 @@ function enemyTurn(){
     if(gameOver)return;
     const me=S.foe,you=S.you;
     if(me.lock>0)me.lock--;
-    const r=Math.random(),locked=me.lock>0;
+    if(me.hurtT>0&&--me.hurtT===0)me.hurt='';
+    const r=Math.random(),locked=me.lock>0,hurted=me.hurt;
     let kind;
     if(me.energy<=0)kind='retreat';
     else if(locked&&r<0.6)kind='retreat';
@@ -204,9 +208,9 @@ function enemyTurn(){
     else kind='retreat';
     if(kind==='retreat'){
       me.hp=Math.min(100,me.hp+6);me.energy=Math.min(4,me.energy+2);
-      const cl=me.lock;me.lock=0;me.lockPt=null;
+      const cl=me.lock,hu=me.hurt;me.lock=0;me.lockPt=null;me.hurt='';me.hurtT=0;
       me.tx=me.x+24;me.sdir=-1;me.strike=1;snd('retreat');
-      setTimeout(()=>{me.tx=me.x;addLog('Враг отходит (+6 HP, +2 энергия).'+(cl?' Точка освобождена.':''));afterTurn();},650);
+      setTimeout(()=>{me.tx=me.x;addLog('Враг отходит (+6 HP, +2 энергия).'+(cl?' Точка освобождена.':'')+(hu?' Сустав вылечен.':''));afterTurn();},650);
       return;
     }
     if(kind==='poke'){
@@ -216,9 +220,16 @@ function enemyTurn(){
       setTimeout(()=>{addLog('Враг ставит блокировку на ваш меридиан.');afterTurn();},400);
       return;
     }
-    if(kind==='counter'){me.tempo--;runAttack('foe',['arm','leg','torso'][Math.floor(Math.random()*3)],2);return;}
+    if(kind==='counter'){
+      me.tempo--;
+      let ld=['arm','leg','torso'][Math.floor(Math.random()*3)];
+      if(ld===hurted)ld=hurted==='arm'?'leg':'arm';
+      runAttack('foe',ld,2);
+      return;
+    }
     me.energy--;
-    const lead=kind==='leg'?'leg':(kind==='combo'?['arm','leg','torso'][Math.floor(Math.random()*3)]:'arm');
+    let lead=kind==='leg'?'leg':(kind==='combo'?['arm','leg','torso'][Math.floor(Math.random()*3)]:'arm');
+    if(lead===hurted)lead=hurted==='arm'?'leg':'arm';
     runAttack('foe',lead,0);
   },500);
 }
@@ -233,9 +244,9 @@ function afterTurn(){
 }
 
 function setButtons(on){
-  B.a.disabled=!on||S.you.energy<=0;
-  B.l.disabled=!on||S.you.energy<=0;
-  B.k.disabled=!on||S.you.energy<=0;
+  B.a.disabled=!on||S.you.energy<=0||S.you.hurt==='arm';
+  B.l.disabled=!on||S.you.energy<=0||S.you.hurt==='leg';
+  B.k.disabled=!on||S.you.energy<=0||!!S.you.hurt;
   B.c.disabled=!on||S.you.tempo<=0;
   B.p.disabled=!on||S.you.tempo<=0||S.you.energy<=0;
   B.r.disabled=!on;
@@ -354,6 +365,12 @@ function drawBody(who){
   const l2=[x+8,205, x+18+dir*lo.dx+dir*p.sdir*thrust*24,280+lo.dy];
   drawLimb(limb(l1[0],l1[1],l1[2],l1[3],44,44,0.7),'#79a1c9',7);
   drawLimb(limb(l2[0],l2[1],l2[2],l2[3],44,44,0.4),'#a7c1dd',7);
+  if(p.hurt){
+    const jx=p.hurt==='arm'?x+dir*30:x,jy=p.hurt==='arm'?115:245;
+    ctx.strokeStyle='#f85149';ctx.lineWidth=2;
+    ctx.beginPath();ctx.arc(jx,jy,5+Math.sin(performance.now()/180)*1.5,0,7);ctx.stroke();
+    ctx.fillStyle='#f85149';ctx.beginPath();ctx.arc(jx,jy,1.8,0,7);ctx.fill();
+  }
   ctx.fillStyle='#8b949e';ctx.font='11px Consolas';
   ctx.fillText(who==='you'?'Вы':'Враг',x-10,312);
 }
