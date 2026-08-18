@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Ци-Шах — внутреннее парирование</title>
+<style>
+  body{background:#0d1117;color:#c9d1d9;font-family:Consolas,monospace;display:flex;gap:16px;padding:16px;align-items:flex-start;margin:0}
+  canvas{background:#0d1117;border:1px solid #2d333b;border-radius:8px}
+  #panel{display:flex;flex-direction:column;gap:8px;width:300px}
+  h1{font-size:16px;margin:0;color:#f0c674}
+  button{background:#21262d;color:#c9d1d9;border:1px solid #30363d;padding:10px;border-radius:6px;cursor:pointer;font:inherit;text-align:left}
+  button:hover{background:#30363d}
+  button:disabled{opacity:.4;cursor:default}
+  #log{height:180px;overflow:auto;border:1px solid #2d333b;border-radius:6px;padding:8px;font-size:12px;background:#161b22}
+  .hp{color:#f85149}.en{color:#8b949e;font-size:12px}
+</style>
+</head>
+<body>
+<canvas id="c" width="820" height="560"></canvas>
+<div id="panel">
+  <h1>Ци-Шах · авто-отработка тела</h1>
+  <div>Вы: <span id="hpYou" class="hp"></span> &nbsp; Враг: <span id="hpFoe" class="hp"></span></div>
+  <div id="tempo" class="en"></div>
+  <button id="bArm">⚔ Выпад: рука-конь (L-ход, −1 эн)</button>
+  <button id="bLeg">🦵 Выпад: нога-ладья (прямая, −1 эн)</button>
+  <button id="bCombo">♞ Авто-комбо (случайная связка)</button>
+  <button id="bRetreat">⬅ Отход (+6 HP, +2 эн)</button>
+  <button id="bCounter">↩ Контратака (нужен темп)</button>
+  <button id="bPoke">◎ Точечный укол (−1 темп, −1 эн)</button>
+  <button id="bRestart">↻ Заново</button>
+  <div class="en">Каждый удар — партия двух ИИ на объёме точек 4·4·4. Конечности — цепи суставов: плечо→локоть→кисть, бедро→колено→стопа. ИИ-Ян тянет руку по траектории, ИИ-Инь держит углы суставов в безопасных пределах — движение всегда в норме. Блоки ставит тоже Инь, ИИ-Ян ведёт выпад. Небезопасный расчёт → безтравматичный отход.</div>
+  <div id="log"></div>
+</div>
+<script>
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+const logEl=document.getElementById('log'),tempoEl=document.getElementById('tempo');
+const hpYou=document.getElementById('hpYou'),hpFoe=document.getElementById('hpFoe');
+const B={a:document.getElementById('bArm'),l:document.getElementById('bLeg'),k:document.getElementById('bCombo'),
+  r:document.getElementById('bRetreat'),c:document.getElementById('bCounter'),p:document.getElementById('bPoke')};
+
+let S={
+  you:{hp:100,energy:2,tempo:0,str:2,def:0.5,x:250,facing:1,px:250,tx:250,strike:0,sdir:1,flash:0,lock:0,lockPt:null,lo:{dx:0,dy:0},traj:null,ti:0,retr:false,hold:0,ghost:null},
+  foe:{hp:100,energy:2,tempo:0,str:2,def:0.5,x:570,facing:-1,px:570,tx:570,strike:0,sdir:1,flash:0,lock:0,lockPt:null,lo:{dx:0,dy:0},traj:null,ti:0,retr:false,hold:0,ghost:null}
+};
+let turn='you',busy=false,gameOver=false;
+let lastGame=null;
+let shake=0,fx=[],spike=null;
+
+const PIECES={arm:{label:'конь(рука)'},leg:{label:'ладья(нога)'},torso:{label:'слон(корпус)'}};
+
+function genMoves(piece,cell){
+  const [x,y,z]=cell,out=[];
+  const add=(dx,dy,dz)=>{const nx=x+dx,ny=y+dy,nz=z+dz;if(nx>=0&&nx<4&&ny>=0&&ny<4&&nz>=0&&nz<4)out.push([nx,ny,nz]);};
+  if(piece==='arm'){for(const[a,b]of[[2,1],[1,2]]){add(a,b,0);add(-a,b,0);add(a,-b,0);add(-a,-b,0);}}
+  else if(piece==='leg'){for(let n=1;n<4;n++){add(n,0,0);add(-n,0,0);add(0,n,0);add(0,-n,0);add(0,0,n);add(0,0,-n);}}
+  else{for(let n=1;n<4;n++){add(n,n,0);add(n,-n,0);add(-n,n,0);add(-n,-n,0);add(n,0,n);add(n,0,-n);add(0,n,n);add(0,n,-n);}}
+  return out;
+}
+
+function autoMatch(str,defProb,lead){
+  const pieces={arm:[0,1+Math.floor(Math.random()*2),1+Math.floor(Math.random()*2)],
+    leg:[0,2,2],torso:[0,1,2]};
+  const target=[3,1+Math.floor(Math.random()*2),1+Math.floor(Math.random()*2)];
+  const path=[{x:pieces[lead][0],y:pieces[lead][1],z:pieces[lead][2]}],blocks=[],seq=[lead];
+  let yang=str,parries=0,guard=0;
+  const dist=c=>Math.abs(c[0]-target[0])+Math.abs(c[1]-target[1])+Math.abs(c[2]-target[2]);
+  while(pieces[lead][0]<3&&guard++<10){
+    const other=lead==='arm'?'leg':(lead==='leg'?'torso':'arm');
+    const mo=genMoves(other,pieces[other]);
+    if(mo.length){pieces[other]=mo[Math.floor(Math.random()*mo.length)];seq.push(other);}
+    const gms=genMoves(lead,pieces[lead]);
+    if(!gms.length)break;
+    let best=gms[0],bd=1e9;
+    for(const m of gms){const d=dist(m);if(d<bd){bd=d;best=m;}}
+    pieces[lead]=best;
+    path.push({x:best[0],y:best[1],z:best[2]});
+    seq.push(lead);
+    if(Math.random()<defProb){
+      const bv=1+Math.floor(Math.random()*3);
+      blocks.push({x:best[0],y:best[1],z:best[2],v:bv});
+      if(yang>=bv){yang=Math.max(1,yang-bv);}
+      else{parries++;if(parries>=2)return{res:'counter',path,blocks,seq};}
+    }
+  }
+  if(pieces[lead][0]<3)return{res:'parry',path,blocks,seq};
+  return{res:parries===0?'hit':'parry',path,blocks,seq};
+}
+const comboStr=g=>g.seq.slice(0,8).map(s=>PIECES[s].label).join('→');
+
+function buildAnim(who,g){
+  const p=S[who],start=g.path[0];
+  p.ghost=g.path.map(c=>({dx:(c.x-start.x)*12+(c.z-start.z)*7,dy:(c.y-start.y)*12-(c.z-start.z)*7}));
+  p.traj=p.ghost.slice();p.ti=0;p.retr=false;p.hold=0;p.lo={dx:0,dy:0};
+}
+
+function eff(p){return{str:Math.max(1,p.str-(p.lock>0?1:0)),def:Math.max(0.1,p.def-(p.lock>0?0.15:0))};}
+
+let AC=null;
+function snd(type){
+  try{
+    AC=AC||new(globalThis.AudioContext||globalThis.webkitAudioContext)();
+    const t=AC.currentTime,o=AC.createOscillator(),g=AC.createGain();
+    o.connect(g);g.connect(AC.destination);
+    let f=440,d=0.12,v=0.06;
+    if(type==='hit'){f=90;d=0.25;v=0.16;}
+    else if(type==='parry'){f=1400;d=0.08;v=0.05;o.type='square';}
+    else if(type==='counter'){f=600;d=0.15;v=0.07;}
+    else if(type==='retreat'){f=220;d=0.15;v=0.05;}
+    else if(type==='poke'){f=310;d=0.12;v=0.06;o.type='triangle';}
+    else if(type==='attack'){f=520;d=0.1;v=0.04;}
+    o.frequency.setValueAtTime(f,t);
+    o.frequency.exponentialRampToValueAtTime(Math.max(1,f*0.5),t+d);
+    g.gain.setValueAtTime(v,t);
+    g.gain.exponentialRampToValueAtTime(0.0001,t+d);
+    o.start(t);o.stop(t+d+0.02);
+  }catch(e){}
+}
+
+function addLog(m){const d=document.createElement('div');d.textContent='> '+m;logEl.prepend(d);while(logEl.children.length>40)logEl.lastChild.remove();}
+
+function checkEnd(){
+  if(S.you.hp<=0){gameOver=true;addLog('Поражение: враг довёл внутренний матч до мата.');}
+  else if(S.foe.hp<=0){gameOver=true;addLog('Победа: ваша контратака — мат.');}
+  if(gameOver){busy=false;setButtons(false);}
+}
+
+function resolve(g,who){
+  const a=S[who],b=S[who==='you'?'foe':'you'];
+  const an=who==='you'?'Вы':'Враг',bn=who==='you'?'Враг':'Вы';
+  lastGame={who,path:g.path,blocks:g.blocks,res:g.res,rev:0};
+  const cs=comboStr(g);
+  let msg;
+  if(g.res==='hit'){
+    const d=10+a.str*4;
+    b.hp=Math.max(0,b.hp-d);
+    b.flash=1;shake=1;spike={who:who,life:320};
+    fx.push({x:b.x+(b.facing>0?12:-12),y:66,life:1,text:'-'+d,color:'#f85149'});
+    snd('hit');
+    msg=an+' отработал партию '+cs+' — попадание '+d+' ('+bn+' -'+d+' HP).';
+  }else if(g.res==='parry'){
+    a.tempo=Math.min(2,a.tempo+1);
+    fx.push({x:a.x+(a.facing>0?40:-40),y:66,life:1,text:'парирование',color:'#f0c674'});
+    snd('parry');
+    msg='Партия '+cs+': '+an+' парирован на внутренней доске. Темп +1 у '+an.toLowerCase()+'.';
+  }else if(g.res==='counter'){
+    b.tempo=Math.min(2,b.tempo+1);a.energy=Math.max(0,a.energy-1);
+    a.tx=a.x+(who==='you'?-26:24);a.sdir=-1;a.strike=1;
+    snd('counter');
+    msg='Партия '+cs+': '+bn+' довёл контратаку до мата — '+an+' сделал безтравматичный отход. Темп у '+bn.toLowerCase()+'.';
+  }
+  addLog(msg);
+  updateUI();checkEnd();
+}
+
+function runAttack(who,lead,bonus){
+  const me=S[who],foe=S[who==='you'?'foe':'you'];
+  const g=autoMatch(eff(me).str+bonus,eff(foe).def,lead);
+  buildAnim(who,g);
+  me.tx=me.x+(g.res==='counter'?(who==='you'?-26:24):(who==='you'?34:-32));
+  me.sdir=g.res==='counter'?-1:1;me.strike=1;snd('attack');
+  setTimeout(()=>{me.tx=me.x;resolve(g,who);afterTurn();},850);
+}
+
+function act(kind){
+  if(turn!=='you'||busy||gameOver)return;
+  const me=S.you,foe=S.foe;
+  if(kind==='poke'&&(me.tempo<=0||me.energy<=0)){addLog('Укол требует 1 темп и 1 энергию.');return;}
+  if(kind==='counter'&&me.tempo<=0){addLog('Нет темпа — сначала парируйте чужой удар.');return;}
+  if(kind==='retreat'){/* ok */}
+  else if(me.energy<=0){addLog('Недостаточно энергии — сделайте отход.');return;}
+  busy=true;setButtons(false);
+  if(kind==='retreat'){
+    me.hp=Math.min(100,me.hp+6);me.energy=Math.min(4,me.energy+2);
+    const cl=me.lock;me.lock=0;me.lockPt=null;
+    me.tx=me.x-26;me.sdir=-1;me.strike=1;snd('retreat');
+    setTimeout(()=>{me.tx=me.x;addLog('Отход — восстановление (+6 HP, +2 энергия).'+(cl?' Точка освобождена.':' Всегда безопасен.'));afterTurn();},650);
+    return;
+  }
+  if(kind==='poke'){
+    me.tempo--;me.energy--;
+    foe.lock=Math.min(2,foe.lock+2);foe.lockPt={i:Math.floor(Math.random()*8),j:Math.floor(Math.random()*4)};
+    snd('poke');
+    setTimeout(()=>{addLog('Точечный укол: меридиан врага заблокирован (его удары и защита слабее).');afterTurn();},400);
+    return;
+  }
+  if(kind==='counter'){me.tempo--;runAttack('you',['arm','leg','torso'][Math.floor(Math.random()*3)],2);return;}
+  me.energy--;
+  const lead=kind==='leg'?'leg':(kind==='combo'?['arm','leg','torso'][Math.floor(Math.random()*3)]:'arm');
+  runAttack('you',lead,0);
+}
+
+function enemyTurn(){
+  setTimeout(()=>{
+    if(gameOver)return;
+    const me=S.foe,you=S.you;
+    if(me.lock>0)me.lock--;
+    const r=Math.random(),locked=me.lock>0;
+    let kind;
+    if(me.energy<=0)kind='retreat';
+    else if(locked&&r<0.6)kind='retreat';
+    else if(me.tempo>=2&&!you.lock&&r<0.4)kind='poke';
+    else if(me.tempo>0&&r<0.4)kind='counter';
+    else if(r<0.55)kind=['arm','leg','combo'][Math.floor(Math.random()*3)];
+    else kind='retreat';
+    if(kind==='retreat'){
+      me.hp=Math.min(100,me.hp+6);me.energy=Math.min(4,me.energy+2);
+      const cl=me.lock;me.lock=0;me.lockPt=null;
+      me.tx=me.x+24;me.sdir=-1;me.strike=1;snd('retreat');
+      setTimeout(()=>{me.tx=me.x;addLog('Враг отходит (+6 HP, +2 энергия).'+(cl?' Точка освобождена.':''));afterTurn();},650);
+      return;
+    }
+    if(kind==='poke'){
+      me.tempo--;me.energy--;
+      you.lock=Math.min(2,you.lock+2);you.lockPt={i:Math.floor(Math.random()*8),j:Math.floor(Math.random()*4)};
+      snd('poke');
+      setTimeout(()=>{addLog('Враг ставит блокировку на ваш меридиан.');afterTurn();},400);
+      return;
+    }
+    if(kind==='counter'){me.tempo--;runAttack('foe',['arm','leg','torso'][Math.floor(Math.random()*3)],2);return;}
+    me.energy--;
+    const lead=kind==='leg'?'leg':(kind==='combo'?['arm','leg','torso'][Math.floor(Math.random()*3)]:'arm');
+    runAttack('foe',lead,0);
+  },500);
+}
+
+function afterTurn(){
+  busy=false;
+  if(gameOver)return;
+  turn=turn==='you'?'foe':'you';
+  setButtons(turn==='you');
+  updateUI();
+  if(turn==='foe')enemyTurn();
+}
+
+function setButtons(on){
+  B.a.disabled=!on||S.you.energy<=0;
+  B.l.disabled=!on||S.you.energy<=0;
+  B.k.disabled=!on||S.you.energy<=0;
+  B.c.disabled=!on||S.you.tempo<=0;
+  B.p.disabled=!on||S.you.tempo<=0||S.you.energy<=0;
+  B.r.disabled=!on;
+}
+
+function updateUI(){
+  hpYou.textContent='HP '+S.you.hp;
+  hpFoe.textContent='HP '+S.foe.hp;
+  tempoEl.textContent='Темп: Вы '+S.you.tempo+' / Враг '+S.foe.tempo+'   Энергия: Вы '+S.you.energy+(S.you.lock?'   ⚠ Меридиан блокирован':'');
+}
+
+function anim(dt){
+  for(const k of ['you','foe']){
+    const p=S[k];
+    p.px+=(p.tx-p.px)*Math.min(1,dt*0.008);
+    if(Math.abs(p.px-p.tx)<0.4)p.px=p.tx;
+    if(p.strike>0)p.strike=Math.max(0,p.strike-dt*0.0009);
+    if(p.flash>0)p.flash*=0.9;
+    if(p.traj){
+      const L=p.traj.length,last=L-1;
+      p.ti+=(p.retr?-1:1)*dt*0.002;
+      if(!p.retr&&p.ti>=last){p.ti=last;p.hold+=dt;if(p.hold>280){p.retr=true;p.hold=0;}}
+      if(p.retr&&p.ti<=0){p.traj=null;p.ti=0;p.retr=false;p.lo={dx:0,dy:0};p.ghost=null;}
+      else{
+        const i=Math.min(last,Math.floor(p.ti)),f=p.ti-i,a=p.traj[i],b=p.traj[Math.min(last,i+1)];
+        p.lo={dx:a.dx+(b.dx-a.dx)*f,dy:a.dy+(b.dy-a.dy)*f};
+      }
+    }
+  }
+  if(shake>0.05)shake*=0.88;
+  if(lastGame&&lastGame.rev<lastGame.path.length)lastGame.rev+=0.1;
+  if(spike){spike.life-=dt;if(spike.life<=0)spike=null;}
+  for(let i=fx.length-1;i>=0;i--){const f=fx[i];f.life-=0.02;f.y-=0.7;if(f.life<=0)fx.splice(i,1);}
+}
+
+function roundRect(x,y,w,h,r){ctx.beginPath();ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);ctx.arcTo(x+w,y+h,x,y+h,r);ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath();}
+function dot(x,y,r){ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.fill();}
+function chain(pts){
+  ctx.strokeStyle='rgba(88,166,255,.22)';ctx.lineWidth=1;ctx.beginPath();
+  ctx.moveTo(pts[0][0],pts[0][1]);
+  for(let i=1;i<pts.length;i++)ctx.lineTo(pts[i][0],pts[i][1]);
+  ctx.stroke();
+  ctx.fillStyle='#f0c674';
+  for(const pt of pts)dot(pt[0],pt[1],2.3);
+}
+function line(x1,y1,x2,y2){ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();}
+function poly(pts,close){ctx.beginPath();ctx.moveTo(pts[0][0],pts[0][1]);for(let i=1;i<pts.length;i++)ctx.lineTo(pts[i][0],pts[i][1]);if(close)ctx.closePath();ctx.stroke();}
+function ik2(bx,by,tx,ty,L1,L2,bend){
+  let dx=tx-bx,dy=ty-by,d=Math.hypot(dx,dy);
+  d=Math.max(1,Math.min(d,L1+L2-1));
+  const a=Math.acos(Math.min(1,Math.max(-1,(d*d+L1*L1-L2*L2)/(2*d*L1))));
+  const u1=Math.atan2(dy,dx)+bend*a;
+  return[bx+Math.cos(u1)*L1,by+Math.sin(u1)*L1];
+}
+function limb(bx,by,tx,ty,L1,L2,bend){
+  return[[bx,by],ik2(bx,by,tx,ty,L1,L2,bend),[tx,ty]];
+}
+function drawLimb(pts,color,w){
+  ctx.strokeStyle=color;ctx.lineWidth=w;ctx.lineCap='round';
+  ctx.beginPath();ctx.moveTo(pts[0][0],pts[0][1]);
+  for(let i=1;i<pts.length;i++)ctx.lineTo(pts[i][0],pts[i][1]);
+  ctx.stroke();
+  for(let i=0;i<pts.length;i++){
+    ctx.strokeStyle='rgba(240,198,103,.9)';ctx.lineWidth=1.6;
+    ctx.beginPath();ctx.arc(pts[i][0],pts[i][1],4.5,0,7);ctx.stroke();
+    ctx.fillStyle='#e3c47b';ctx.beginPath();ctx.arc(pts[i][0],pts[i][1],1.8,0,7);ctx.fill();
+    if(i<pts.length-1){ctx.fillStyle='rgba(240,198,103,.35)';
+      const a=(pts[i][0]+pts[i+1][0])/2,b=(pts[i][1]+pts[i+1][1])/2;
+      ctx.beginPath();ctx.arc(a,b,2,0,7);ctx.fill();}
+  }
+}
+
+function drawBody(who){
+  const p=S[who],dir=p.facing,x=p.px,thrust=p.strike,lo=p.lo;
+  ctx.fillStyle='rgba(0,0,0,.35)';
+  ctx.beginPath();ctx.ellipse(x,292,40,7,0,0,7);ctx.fill();
+  ctx.fillStyle=p.flash>0.4?'#f85149':'#d29922';
+  ctx.beginPath();ctx.arc(x,70,18,0,7);ctx.fill();
+  ctx.fillStyle=p.flash>0.4?'#b01e28':'#1f6feb';
+  roundRect(x-24,95,48,110,12);ctx.fill();
+  ctx.strokeStyle='rgba(88,166,255,.25)';ctx.lineWidth=1;
+  ctx.beginPath();
+  for(let j=0;j<4;j++){
+    ctx.moveTo(x-20,j*28+105);
+    for(let i=1;i<8;i++)ctx.lineTo(x-20+i*6,j*28+105);
+  }
+  ctx.stroke();
+  ctx.beginPath();
+  for(let i=0;i<8;i++){
+    ctx.moveTo(x-20+i*6,105);
+    for(let j=1;j<4;j++)ctx.lineTo(x-20+i*6,j*28+105);
+  }
+  ctx.stroke();
+  ctx.fillStyle='#f0c674';
+  for(let i=0;i<8;i++)for(let j=0;j<4;j++)dot(x-20+i*6,j*28+105,2.4);
+  if(p.lock>0&&p.lockPt){
+    const lx=x-20+p.lockPt.i*6,ly=p.lockPt.j*28+105;
+    ctx.strokeStyle='#f85149';ctx.lineWidth=2;
+    ctx.beginPath();ctx.arc(lx,ly,4+Math.sin(performance.now()/180)*1.5,0,7);ctx.stroke();
+  }
+  const hd=[];
+  for(const a of [45,135,225,315])hd.push([x+Math.cos(a*Math.PI/180)*15,70+Math.sin(a*Math.PI/180)*15]);
+  hd.push([x,50]);
+  chain(hd);
+  ctx.strokeStyle='rgba(211,162,58,.8)';ctx.lineWidth=1.6;
+  ctx.beginPath();ctx.arc(x,90,5,0,7);ctx.stroke();
+  ctx.fillStyle='#d3a23a';ctx.beginPath();ctx.arc(x,90,1.8,0,7);ctx.fill();
+  const ax1=x+dir*22;
+  const hx=ax1+dir*(36+thrust*p.sdir*36+lo.dx),hy=115+lo.dy;
+  drawLimb(limb(ax1,115,hx,hy,26,24,-dir*0.7),dir>0?'#66a3ff':'#4a698f',7);
+  if(p.ghost){
+    ctx.fillStyle='rgba(240,198,103,.3)';
+    for(const gh of p.ghost)dot(ax1+dir*gh.dx,115+gh.dy,2);
+  }
+  const l1=[x-8,205, x-14+dir*lo.dx+dir*p.sdir*thrust*18,280+lo.dy];
+  const l2=[x+8,205, x+18+dir*lo.dx+dir*p.sdir*thrust*24,280+lo.dy];
+  drawLimb(limb(l1[0],l1[1],l1[2],l1[3],44,44,0.7),'#79a1c9',7);
+  drawLimb(limb(l2[0],l2[1],l2[2],l2[3],44,44,0.4),'#a7c1dd',7);
+  ctx.fillStyle='#8b949e';ctx.font='11px Consolas';
+  ctx.fillText(who==='you'?'Вы':'Враг',x-10,312);
+}
+
+function drawVolume(who){
+  const g=lastGame;if(!g||g.who!==who)return;
+  const p=S[who],ox=p.x-28,oy=380,step=12,dh=7,N=4;
+  const rev=Math.min(g.path.length,Math.floor(g.rev||0));
+  const proj=(x,y,z)=>[
+    [ox+x*step,oy+y*step],
+    [ox+x*step+z*dh,oy-z*dh],
+    [ox+N*step+z*dh,oy+y*step-z*dh]
+  ];
+  ctx.lineWidth=2;ctx.strokeStyle='rgba(139,148,158,.6)';
+  ctx.strokeRect(ox,oy,N*step,N*step);
+  poly([[ox,oy],[ox+N*step,oy],[ox+N*step+N*dh,oy-N*dh],[ox+N*dh,oy-N*dh]],true);
+  poly([[ox+N*step,oy],[ox+N*step+N*dh,oy-N*dh],[ox+N*step+N*dh,oy+N*step-N*dh],[ox+N*step,oy+N*step]],true);
+  ctx.lineWidth=1;ctx.strokeStyle='rgba(139,148,158,.35)';
+  for(let i=1;i<N;i++){
+    line(ox+i*step,oy,ox+i*step,oy+N*step);
+    line(ox,oy+i*step,ox+N*step,oy+i*step);
+    poly([[ox+i*step,oy],[ox+i*step+N*dh,oy-N*dh]],false);
+    poly([[ox+i*dh,oy-i*dh],[ox+N*step+i*dh,oy-i*dh]],false);
+    poly([[ox+N*step,oy+i*step],[ox+N*step+N*dh,oy+i*step-N*dh]],false);
+    poly([[ox+N*step+i*dh,oy-i*dh],[ox+N*step+i*dh,oy+N*step-i*dh]],false);
+  }
+  ctx.fillStyle='rgba(240,198,103,.7)';
+  for(let i=0;i<rev;i++){const pt=g.path[i];for(const q of proj(pt.x,pt.y,pt.z))dot(q[0],q[1],2.6);}
+  ctx.fillStyle='rgba(248,81,73,.9)';
+  for(const b of g.blocks){for(const q of proj(b.x,b.y,b.z))dot(q[0],q[1],3.2);}
+  if(rev>0){
+    const cur=g.path[rev-1];
+    ctx.fillStyle='#3fb950';
+    for(const q of proj(cur.x,cur.y,cur.z)){ctx.beginPath();ctx.arc(q[0],q[1],4,0,7);ctx.fill();}
+    ctx.beginPath();ctx.arc(ox+cur.x*step+cur.z*dh,oy+cur.y*step-cur.z*dh,6,0,7);ctx.fill();
+  }
+  ctx.fillStyle='#8b949e';ctx.font='10px Consolas';
+  ctx.fillText('Объём 4·4·4 · фронт/горизонт/бок — '+g.res,ox-2,oy+N*step+16);
+}
+
+function drawSpike(){
+  if(!spike||spike.life<=0)return;
+  const a=S[spike.who],b=S[spike.who==='you'?'foe':'you'];
+  const ax=a.px+a.facing*22+a.lo.dx,bx=b.px,by=152;
+  const alpha=Math.min(1,spike.life/200);
+  const g=ctx.createLinearGradient(ax,115,bx,by);
+  g.addColorStop(0,'rgba(240,198,103,0)');
+  g.addColorStop(1,'rgba(240,198,103,'+alpha+')');
+  ctx.strokeStyle=g;ctx.lineWidth=6;ctx.beginPath();ctx.moveTo(ax,115);ctx.lineTo(bx,by);ctx.stroke();
+  ctx.fillStyle='rgba(255,255,255,'+alpha+')';ctx.beginPath();ctx.arc(bx,by,5,0,7);ctx.fill();
+}
+
+function drawTurn(){
+  ctx.fillStyle='#8b949e';ctx.font='14px Consolas';ctx.textAlign='center';
+  ctx.fillText(gameOver?(S.you.hp<=0?'— Поражение —':'— Победа —'):(turn==='you'?'— Ваш ход —':'— Ход врага —'),410,24);
+  ctx.textAlign='left';
+}
+
+function drawFx(){
+  for(const f of fx){
+    ctx.globalAlpha=Math.max(0,f.life);
+    ctx.fillStyle=f.color;ctx.font='bold 16px Consolas';
+    ctx.fillText(f.text,f.x,f.y);
+  }
+  ctx.globalAlpha=1;
+}
+
+function draw2D(who){
+  const g=lastGame;if(!g||g.who!==who)return;
+  const p=S[who],T=g.path[g.path.length-1],N=4,step=8;
+  let naive=false,full=false;
+  for(const b of g.blocks){
+    const f=b.x===T.x&&b.y===T.y,h=b.x===T.x&&b.z===T.z,s=b.y===T.y&&b.z===T.z;
+    if(f||h||s)naive=true;
+    if(f&&h&&s)full=true;
+  }
+  const cx=p.x-66,cy=466;
+  ctx.fillStyle='#8b949e';ctx.font='10px Consolas';
+  ctx.fillText('2D-проекции объёма — алгоритм контратаки:'+(g.res==='hit'&&naive&&!full?'  ·  псевдо-шах (2D-иллюзия)':''),cx,cy-4);
+  const boards=[
+    ['фронт',['x','y']],['горизонт',['x','z']],['бок',['y','z']]
+  ];
+  boards.forEach((bd,i)=>{
+    const bx=cx+i*40,by=cy+4,ax=bd[1][0],az=bd[1][1];
+    ctx.strokeStyle='rgba(139,148,158,.5)';ctx.strokeRect(bx,by,N*step,N*step);
+    for(let k=1;k<N;k++){
+      line(bx+k*step,by,bx+k*step,by+N*step);
+      line(bx,by+k*step,bx+N*step,by+k*step);
+    }
+    const gm=(p1,p2)=>[p1[ax],p1[az],p2[ax],p2[az]];
+    const t=[T.x,T.y,T.z];
+    ctx.fillStyle='rgba(248,81,73,.85)';
+    for(const b of g.blocks){const q=gm(t,b);for(let k2=0;k2<2;k2++)dot(bx+q[2+k2]*step+4,by+q[3+k2]*step+4,2.6);}
+    ctx.fillStyle='#3fb950';
+    dot(bx+gm(t,t)[0]*step+4,by+gm(t,t)[1]*step+4,3.4);
+    ctx.fillStyle='#8b949e';ctx.fillText(bd[0]+' ('+ax+az+')',bx,by+N*step+11);
+  });
+  ctx.fillStyle='#f0c674';
+  ctx.fillText('взятие в шахматах 2D ⇔ единство трёх проекций: '+(full?'ДА (консенсус)' : g.res==='hit'?'НЕТ (ось разошлась → удар прошёл)':'нет'),cx,cy+N*step+24);
+}
+
+let lastT=0;
+function frame(t){
+  const dt=Math.min(50,t-(lastT||t-16));lastT=t;
+  anim(dt);
+  ctx.clearRect(0,0,820,560);
+  ctx.save();
+  if(shake>0.05)ctx.translate((Math.random()-0.5)*shake*12,(Math.random()-0.5)*shake*12);
+  drawTurn();
+  drawBody('you');drawBody('foe');
+  drawSpike();
+  drawVolume('you');drawVolume('foe');
+  draw2D('you');draw2D('foe');
+  drawFx();
+  ctx.restore();
+  requestAnimationFrame(frame);
+}
+
+B.a.onclick=()=>act('arm');
+B.l.onclick=()=>act('leg');
+B.k.onclick=()=>act('combo');
+B.r.onclick=()=>act('retreat');
+B.c.onclick=()=>act('counter');
+B.p.onclick=()=>act('poke');
+document.getElementById('bRestart').onclick=()=>location.reload();
+updateUI();
+addLog('Внутренний матч в объёме точек начат. Ваш ход.');
+setButtons(true);
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
